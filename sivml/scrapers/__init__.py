@@ -47,6 +47,12 @@ except Exception as _e:
     import logging; logging.getLogger("sivml.scrapers").error(f"linkedin: {_e}")
     LinkedInScraper = None  # type: ignore[assignment,misc]
 
+try:
+    from scrapers.talentoperu import TalentoPeruScraper
+except Exception as _e:
+    import logging; logging.getLogger("sivml.scrapers").error(f"talentoperu: {_e}")
+    TalentoPeruScraper = None  # type: ignore[assignment,misc]
+
 REGISTRY: dict[str, type[BaseScraper]] = {
     name: cls
     for name, cls in {
@@ -56,6 +62,7 @@ REGISTRY: dict[str, type[BaseScraper]] = {
         "laborum":      LaborumScraper,
         "jooble":       JoobleScraper,
         "linkedin":     LinkedInScraper,
+        "talentoperu":  TalentoPeruScraper,
     }.items()
     if cls is not None
 }

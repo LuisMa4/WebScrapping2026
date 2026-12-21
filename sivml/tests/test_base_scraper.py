@@ -138,7 +138,7 @@ class TestTimeBudget:
 class TestScraperRegistry:
     def test_all_portals_registered(self):
         from scrapers import REGISTRY
-        expected = {"computrabajo", "indeed", "bumeran", "laborum", "jooble", "linkedin"}
+        expected = {"computrabajo", "indeed", "bumeran", "laborum", "jooble", "linkedin", "talentoperu"}
         assert expected == set(REGISTRY.keys())
 
     def test_get_scraper_known(self):

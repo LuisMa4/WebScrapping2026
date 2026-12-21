@@ -821,7 +821,7 @@ def _render_automation_section(session) -> None:
         st.subheader("Automatizacion semanal")
         st.caption(
             "Corre las 4 plantillas fijas cada lunes con los ultimos 7 dias "
-            "(maximo 15 min por plantilla, se corta y sube lo que haya "
+            "(maximo 30 min por plantilla, se corta y sube lo que haya "
             "encontrado hasta ese punto) y sube los Excel a Google Drive."
         )
 

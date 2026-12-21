@@ -66,6 +66,13 @@ class RawJob(Base):
     experience_raw: Mapped[str | None] = mapped_column(String(255))
     education_raw: Mapped[str | None] = mapped_column(String(255))
     keyword_matched: Mapped[str | None] = mapped_column(String(255))
+    # Campos extra de la metodologia de estimacion de demanda (dic 2026).
+    # Hoy solo Talento Peru los trae estructurados; en el resto quedan None
+    # y el consolidado los intenta extraer del texto de la descripcion.
+    vacancies_raw: Mapped[str | None] = mapped_column(String(50))
+    postgrad_raw: Mapped[str | None] = mapped_column(Text)
+    skills_raw: Mapped[str | None] = mapped_column(Text)
+    sector_raw: Mapped[str | None] = mapped_column(String(255))
 
     is_duplicate: Mapped[bool] = mapped_column(Boolean, default=False)
     canonical_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("jobs.id"))
@@ -136,6 +143,9 @@ class StudyTemplate(Base):
     delay_max: Mapped[float] = mapped_column(Float, default=5.0)
     headless: Mapped[bool] = mapped_column(Boolean, default=True)
     notes: Mapped[str | None] = mapped_column(Text)
+    # "general" | "especializada" | None (plantillas anteriores). Ver
+    # StudyConfig.search_type.
+    search_type: Mapped[str | None] = mapped_column(String(20))
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -204,3 +214,61 @@ class ScrapingRun(Base):
     error_message: Mapped[str | None] = mapped_column(Text)
 
     study: Mapped[Study] = relationship("Study", back_populates="scraping_runs")
+
+
+class JobPosting(Base):
+    """
+    Registro UNICO de avisos a lo largo de todas las corridas de una maestria
+    (no por estudio). Es la base del flujo semanal de avisos NUEVOS: un aviso
+    cuenta como nuevo en la semana de first_seen_at; si reaparece en corridas
+    posteriores solo se actualiza last_seen_at / times_seen.
+
+    Identidad: (academic_program, portal, source_id). Si un aviso nuevo
+    coincide con otro ya registrado de OTRO portal/ID (mismo titulo+empresa+
+    ciudad normalizados y fechas cercanas), se guarda igual pero con
+    duplicate_of_id apuntando al original -- no se cuenta dos veces.
+    """
+    __tablename__ = "job_postings"
+    __table_args__ = (
+        UniqueConstraint("academic_program", "portal", "source_id", name="uq_postings_program_portal_source"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str | None] = mapped_column(String(30), unique=True)
+    academic_program: Mapped[str] = mapped_column(String(255), nullable=False)
+    portal: Mapped[str] = mapped_column(String(50), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    url: Mapped[str | None] = mapped_column(Text)
+    fingerprint: Mapped[str | None] = mapped_column(String(500), index=True)
+
+    title: Mapped[str | None] = mapped_column(Text)
+    company: Mapped[str | None] = mapped_column(String(255))
+    city: Mapped[str | None] = mapped_column(String(255))
+    sector: Mapped[str | None] = mapped_column(String(255))
+    posted_date: Mapped[date | None] = mapped_column(Date)
+    vacancies: Mapped[int | None] = mapped_column(Integer)
+    description: Mapped[str | None] = mapped_column(Text)
+    education: Mapped[str | None] = mapped_column(Text)
+    postgrad: Mapped[str | None] = mapped_column(Text)
+    experience: Mapped[str | None] = mapped_column(Text)
+    skills: Mapped[str | None] = mapped_column(Text)
+
+    keywords_json: Mapped[str] = mapped_column(Text, default="[]")
+    found_general: Mapped[bool] = mapped_column(Boolean, default=False)
+    found_specialized: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    times_seen: Mapped[int] = mapped_column(Integer, default=1)
+    first_study_id: Mapped[str | None] = mapped_column(String(36))
+    last_study_id: Mapped[str | None] = mapped_column(String(36))
+
+    duplicate_of_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("job_postings.id"))
+
+    @property
+    def keywords(self) -> list[str]:
+        return json.loads(self.keywords_json or "[]")
+
+    @keywords.setter
+    def keywords(self, value: list[str]) -> None:
+        self.keywords_json = json.dumps(value, ensure_ascii=False)

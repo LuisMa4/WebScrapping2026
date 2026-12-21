@@ -250,6 +250,15 @@ def upsert_raw_job(session: Session, job: ScrapedJob) -> tuple[RawJob, bool]:
     ).first()
 
     if existing:
+        # La misma oferta encontrada por OTRA keyword del mismo estudio: se
+        # registra tambien esa keyword (el cliente pide saber con que
+        # palabras clave aparecio cada aviso), sin duplicar la fila.
+        kw = (job.keyword_matched or "").strip()
+        if kw:
+            current = [k.strip() for k in (existing.keyword_matched or "").split("|") if k.strip()]
+            if kw not in current:
+                existing.keyword_matched = " | ".join(current + [kw])
+                session.commit()
         return existing, False
 
     raw = RawJob(
@@ -270,6 +279,10 @@ def upsert_raw_job(session: Session, job: ScrapedJob) -> tuple[RawJob, bool]:
         experience_raw=job.experience_raw,
         education_raw=job.education_raw,
         keyword_matched=job.keyword_matched,
+        vacancies_raw=job.vacancies_raw,
+        postgrad_raw=job.postgrad_raw,
+        skills_raw=job.skills_raw,
+        sector_raw=job.sector_raw,
     )
     session.add(raw)
     session.commit()
@@ -381,6 +394,7 @@ def create_template(session: Session, data: dict) -> StudyTemplate:
         delay_min=data.get("delay_min", 2.0),
         delay_max=data.get("delay_max", 5.0),
         headless=data.get("headless", True),
+        search_type=data.get("search_type"),
         created_at=datetime.utcnow(),
     )
     t.keywords = data["keywords"]
@@ -411,7 +425,7 @@ def update_template(session: Session, template_id: int, data: dict) -> StudyTemp
     if not t:
         return None
     for field in ("name", "academic_program", "notes", "max_pages",
-                  "delay_min", "delay_max", "headless"):
+                  "delay_min", "delay_max", "headless", "search_type"):
         if field in data:
             setattr(t, field, data[field])
     if "keywords" in data:

@@ -58,3 +58,27 @@ def _run_lightweight_migrations(bind=None) -> None:
     if "stop_requested" not in existing_cols:
         with target.begin() as conn:
             conn.execute(text("ALTER TABLE studies ADD COLUMN stop_requested BOOLEAN DEFAULT 0"))
+
+    # Columnas de la metodologia de estimacion de demanda (dic 2026). Todas
+    # nullable: las filas existentes quedan con NULL y nada cambia para ellas.
+    _add_missing_columns(target, inspector, "raw_jobs", {
+        "vacancies_raw": "VARCHAR(50)",
+        "postgrad_raw": "TEXT",
+        "skills_raw": "TEXT",
+        "sector_raw": "VARCHAR(255)",
+    })
+    _add_missing_columns(target, inspector, "study_templates", {
+        "search_type": "VARCHAR(20)",
+    })
+
+
+def _add_missing_columns(target, inspector, table: str, columns: dict[str, str]) -> None:
+    from sqlalchemy import text
+
+    if table not in inspector.get_table_names():
+        return
+    existing = {c["name"] for c in inspector.get_columns(table)}
+    for name, sql_type in columns.items():
+        if name not in existing:
+            with target.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))

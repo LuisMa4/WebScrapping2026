@@ -38,6 +38,10 @@ class ScrapedJob:
     contract_raw: str | None = None
     experience_raw: str | None = None
     education_raw: str | None = None
+    vacancies_raw: str | None = None
+    postgrad_raw: str | None = None
+    skills_raw: str | None = None
+    sector_raw: str | None = None
 
     # Contexto del estudio (inyectado por el orquestador)
     study_id: str = ""

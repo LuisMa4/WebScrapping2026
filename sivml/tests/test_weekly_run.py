@@ -438,7 +438,7 @@ class TestPerTemplateTimeLimit:
             assert excel_path is None
 
     def test_uses_a_15_minute_timeout(self):
-        assert weekly_run.PER_TEMPLATE_TIMEOUT_SECONDS == 15 * 60
+        assert weekly_run.PER_TEMPLATE_TIMEOUT_SECONDS == 30 * 60
 
     def test_timer_is_cancelled_so_a_fast_run_never_gets_stopped(self, session, monkeypatch):
         # Si execute_study() ya termino, el timer.cancel() en el finally

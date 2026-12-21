@@ -34,6 +34,11 @@ class StudyConfig:
     academic_program: str
     study_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     scraper: ScraperConfig = field(default_factory=ScraperConfig)
+    # "general" | "especializada" | None. Solo lo usan las plantillas de la
+    # metodologia de estimacion de demanda (dic 2026): cuando esta definido,
+    # cada keyword se busca como FRASE COMPLETA (sin expand_keyword_terms),
+    # para que "abogado registral" no termine buscando solo "abogado".
+    search_type: str | None = None
 
 
 def study_config_to_dict(cfg: StudyConfig) -> dict[str, Any]:
@@ -51,6 +56,7 @@ def study_config_to_dict(cfg: StudyConfig) -> dict[str, Any]:
         "date_to": cfg.date_to.isoformat(),
         "academic_program": cfg.academic_program,
         "study_id": cfg.study_id,
+        "search_type": cfg.search_type,
         "scraper": {
             "delay_range": list(cfg.scraper.delay_range),
             "max_retries": cfg.scraper.max_retries,
@@ -73,6 +79,7 @@ def study_config_from_dict(data: dict[str, Any]) -> StudyConfig:
         date_to=date.fromisoformat(data["date_to"]),
         academic_program=data["academic_program"],
         study_id=data["study_id"],
+        search_type=data.get("search_type"),
         scraper=ScraperConfig(
             delay_range=tuple(scraper_raw.get("delay_range", [2.0, 5.0])),
             max_retries=scraper_raw.get("max_retries", 3),

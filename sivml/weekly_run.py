@@ -28,7 +28,9 @@ if Path.cwd() != ROOT:
 from config.settings import ScraperConfig, StudyConfig
 from database import repository as repo
 from database.session import SessionLocal, init_db
+from exports.consolidated_exporter import export_consolidated
 from exports.excel_exporter import export_study_to_excel
+from processing.consolidation import consolidate_study
 from integrations import google_drive
 from processing.deduplicator import run_exact_dedup
 import study_runner
@@ -44,7 +46,10 @@ logger = logging.getLogger("sivml.weekly_run")
 # por haberse detenido a mitad de camino, se exporta a mano con lo que ya
 # se encontro hasta ese punto -- confirmado en vivo (backfill 2026-10-03,
 # 8/8 plantillas cortadas limpio con Excel parcial).
-PER_TEMPLATE_TIMEOUT_SECONDS = 15 * 60
+#
+# Subido de 15 a 30 min (dic 2026) para las plantillas de las maestrias
+# nuevas, que tienen muchas mas keywords (hasta ~20) por plantilla.
+PER_TEMPLATE_TIMEOUT_SECONDS = 30 * 60
 
 
 def _request_stop_after_timeout(study_id: str) -> None:
@@ -132,11 +137,27 @@ def _needs_catchup_run(settings) -> bool:
     return settings.last_run_at.date() < most_recent_monday
 
 
+def _rotated_keywords(tpl) -> list[str]:
+    """
+    Plantillas con search_type: cada corrida empieza por una keyword distinta
+    (rota segun run_count). Si el limite de 30 min corta la corrida, las
+    keywords que quedaron sin buscar van primero la proxima vez -- a lo
+    largo de las semanas se cubren todas, en vez de siempre las primeras.
+    Plantillas sin search_type quedan exactamente igual que antes.
+    """
+    kws = list(tpl.keywords)
+    if not getattr(tpl, "search_type", None) or not kws:
+        return kws
+    k = (tpl.run_count or 0) % len(kws)
+    return kws[k:] + kws[:k]
+
+
 def _build_cfg_from_template(tpl, date_from: date, date_to: date) -> StudyConfig:
     return StudyConfig(
         study_name=f"{tpl.name} ({date_from} / {date_to})",
         academic_program=tpl.academic_program,
-        keywords=tpl.keywords,
+        keywords=_rotated_keywords(tpl),
+        search_type=getattr(tpl, "search_type", None),
         cities=tpl.cities,
         portals=tpl.portals,
         date_from=date_from,
@@ -195,6 +216,7 @@ def _run_weekly_automation_locked() -> dict:
             template_ids = json.loads(settings.template_ids_json)
 
             results: list[tuple[str, str | None, Path | None, str | None]] = []
+            consolidated_programs: set[str] = set()
             for tid in template_ids:
                 tpl = None
                 try:
@@ -226,6 +248,18 @@ def _run_weekly_automation_locked() -> dict:
                                 excel_path = export_study_to_excel(session, study.id, output_dir=study_runner.OUTPUT_DIR)
                                 logger.info(f"{tpl.name}: export manual tras corte por tiempo -> {excel_path}")
 
+                    # Registro unico entre corridas (flujo semanal de avisos
+                    # nuevos). Un fallo aqui NUNCA tumba la corrida normal:
+                    # el Excel de la plantilla ya se genero arriba.
+                    if tpl.search_type:
+                        try:
+                            c = consolidate_study(session, study.id, tpl.academic_program, tpl.search_type)
+                            consolidated_programs.add(tpl.academic_program)
+                            logger.info(f"{tpl.name}: consolidado -> {c}")
+                        except Exception:
+                            session.rollback()
+                            logger.exception(f"{tpl.name}: error consolidando (se sigue con la corrida)")
+
                     results.append((tpl.name, study.id, excel_path, None))
                 except Exception as exc:
                     session.rollback()
@@ -234,6 +268,13 @@ def _run_weekly_automation_locked() -> dict:
                     results.append((tpl_name, None, None, str(exc)))
 
             excel_paths = [r[2] for r in results if r[2] is not None]
+            # Excel consolidado por maestria (acumulado desde la semana 1),
+            # se sube a la misma carpeta de Drive que los Excel por corrida.
+            for program in sorted(consolidated_programs):
+                try:
+                    excel_paths.append(export_consolidated(session, program, study_runner.OUTPUT_DIR))
+                except Exception:
+                    logger.exception(f"Error exportando consolidado de {program}")
             upload_result = None
             if not excel_paths:
                 upload_note = "Sin Excel generados, no se subio nada a Drive."

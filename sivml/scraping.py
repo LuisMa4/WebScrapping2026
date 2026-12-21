@@ -77,7 +77,13 @@ def _search_with_expanded_terms(scraper, keyword: str, city: str) -> list:
     """
     from processing.keyword_expansion import expand_keyword_terms
 
-    terms = expand_keyword_terms(keyword)
+    # Plantillas con search_type (general/especializada, metodologia dic
+    # 2026): la frase va COMPLETA -- separarla haria que "abogado registral"
+    # buscara "abogado" a secas y mezclaria lo especializado con lo general.
+    if getattr(getattr(scraper, "config", None), "search_type", None):
+        terms = [keyword.strip()]
+    else:
+        terms = expand_keyword_terms(keyword)
     seen_source_ids = set()
     merged = []
     for term in terms:

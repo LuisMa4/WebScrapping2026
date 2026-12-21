@@ -58,6 +58,15 @@ PORTAL_STATUS: dict[str, dict] = {
             "menores que portales dedicados."
         ),
     },
+    "talentoperu": {
+        "status": "OPERACIONAL",
+        "nota": (
+            "Portal oficial del Estado (SERVIR). Validado en vivo dic 2026. "
+            "Recorre todos los avisos del departamento una vez y compara las "
+            "keywords contra el texto completo (perfil, especializacion, "
+            "conocimientos). Trae N de vacantes, posgrado y competencias."
+        ),
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -138,12 +147,24 @@ PORTAL_CAPABILITIES: dict[str, dict] = {
         "requiere_login":   False,
         "cobertura":        "Internacional. Alta calidad pero bajo volumen sin login.",
     },
+    "talentoperu": {
+        "uso_simultaneo":   True,
+        "nota_simultaneo":  "Se puede combinar con cualquier otro portal.",
+        "max_keywords":     "Sin límite: las keywords se comparan localmente, sin búsquedas extra.",
+        "paginacion":       "10 avisos por página; se recorre hasta la fecha de inicio del estudio.",
+        "anti_bot":         "Bajo. App JSF: se navega con clics (sin URLs por aviso).",
+        "delay_recomendado": "2–5 s entre peticiones.",
+        "campos_disponibles": ["título", "entidad", "ciudad", "salario", "vacantes",
+                               "experiencia", "formación", "posgrado", "competencias"],
+        "requiere_login":   False,
+        "cobertura":        "Perú — sector público. ~1000 avisos activos en todo el país.",
+    },
 }
 
 RECOMMENDED_PORTALS: list[str] = ["computrabajo", "bumeran"]
 
 # Portales que producen resultados reales (validado junio 2026)
-ACTIVE_PORTALS: list[str] = ["computrabajo", "indeed", "bumeran", "linkedin"]
+ACTIVE_PORTALS: list[str] = ["computrabajo", "indeed", "bumeran", "linkedin", "talentoperu"]
 
 # Portales que NO funcionan actualmente (excluidos automaticamente del scraping)
 INACTIVE_PORTALS: list[str] = ["laborum", "jooble"]
@@ -161,4 +182,5 @@ SAFE_COMBINATIONS: list[list[str]] = [
     ["computrabajo", "indeed"],
     ["computrabajo", "linkedin"],
     ["computrabajo", "bumeran", "indeed", "linkedin"],
+    ["computrabajo", "bumeran", "indeed", "linkedin", "talentoperu"],
 ]
