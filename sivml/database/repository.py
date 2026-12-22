@@ -234,6 +234,29 @@ def delete_study(session: Session, study_id: str) -> bool:
 # Raw jobs
 # ---------------------------------------------------------------------------
 
+def raw_jobs_missing_description(session: Session, study_id: str, portal: str) -> list[RawJob]:
+    """Avisos del estudio/portal guardados solo con lo del listado (sin descripcion), en orden de llegada."""
+    return list(session.scalars(
+        select(RawJob).where(
+            RawJob.study_id == study_id,
+            RawJob.portal == portal,
+            (RawJob.description_raw.is_(None)) | (RawJob.description_raw == ""),
+        ).order_by(RawJob.id)
+    ).all())
+
+
+def fill_raw_job_detail(session: Session, raw: RawJob, detail: dict) -> bool:
+    """Completa campos vacios del aviso con su detalle (nunca sobreescribe). True si cambio algo."""
+    changed = False
+    for key, value in (detail or {}).items():
+        if value and hasattr(raw, key) and getattr(raw, key) in (None, ""):
+            setattr(raw, key, value)
+            changed = True
+    if changed:
+        session.commit()
+    return changed
+
+
 def upsert_raw_job(session: Session, job: ScrapedJob) -> tuple[RawJob, bool]:
     """
     Inserta la oferta si no existe ya en ESTE estudio (study_id, portal, source_id).
@@ -369,13 +392,16 @@ def finish_scraping_run(
     records_new: int,
     success: bool = True,
     error_message: str | None = None,
+    status: str | None = None,
 ) -> None:
+    """`status` explicito ("timeout" = cortada por tiempo de keyword con
+    resultados parciales, "skipped" = omitida) tiene prioridad sobre success."""
     run = session.get(ScrapingRun, run_id)
     if run:
         run.finished_at = datetime.utcnow()
         run.records_found = records_found
         run.records_new = records_new
-        run.status = "completed" if success else "failed"
+        run.status = status or ("completed" if success else "failed")
         run.error_message = error_message
     session.commit()
 

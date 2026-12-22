@@ -15,21 +15,21 @@ PORTAL_STATUS: dict[str, dict] = {
         "nota": "20 resultados por página. Título, empresa, ciudad y salario funcionales. Recomendado.",
     },
     "indeed": {
-        "status": "PARCIAL",
+        "status": "NO_OPERACIONAL",
         "nota": (
-            "Funciona correctamente combinado con otros portales y con varios "
-            "keywords: cada búsqueda keyword+ciudad usa un contexto de navegador "
-            "nuevo (cookies limpias), lo que evita la detección de bots que antes "
-            "obligaba a usarlo solo. Validado en vivo julio 2026 junto a "
-            "computrabajo, bumeran y linkedin simultáneamente."
+            "BLOQUEADO dic 2026: pe.indeed.com responde a todo navegador "
+            "automatizado con la pagina 'Security Check' (Cloudflare) -- 0 avisos "
+            "en todas las busquedas. Excluido automaticamente del scraping; si se "
+            "reactiva, el orquestador registra el bloqueo como 'blocked'."
         ),
     },
     "bumeran": {
         "status": "PARCIAL",
         "nota": (
             "Extrae título, empresa y ciudad correctamente (selectores validados). "
-            "La búsqueda puede mostrar resultados destacados en lugar de filtrados por keyword. "
-            "Verificar manualmente la relevancia de los resultados."
+            "Dic 2026: corregido el filtro de ciudad (/en-{ciudad}/empleos-busqueda-...), "
+            "antes casi todas las busquedas daban 0. La relevancia la decide el comparador "
+            "del consolidado (processing/relevance.py)."
         ),
     },
     "laborum": {
@@ -164,10 +164,10 @@ PORTAL_CAPABILITIES: dict[str, dict] = {
 RECOMMENDED_PORTALS: list[str] = ["computrabajo", "bumeran"]
 
 # Portales que producen resultados reales (validado junio 2026)
-ACTIVE_PORTALS: list[str] = ["computrabajo", "indeed", "bumeran", "linkedin", "talentoperu"]
+ACTIVE_PORTALS: list[str] = ["computrabajo", "bumeran", "linkedin", "talentoperu"]
 
 # Portales que NO funcionan actualmente (excluidos automaticamente del scraping)
-INACTIVE_PORTALS: list[str] = ["laborum", "jooble"]
+INACTIVE_PORTALS: list[str] = ["laborum", "jooble", "indeed"]
 
 # Combinaciones seguras para uso simultaneo. Desde que Indeed y LinkedIn usan
 # contexto de navegador fresco por keyword+ciudad (fresh_context_per_keyword),

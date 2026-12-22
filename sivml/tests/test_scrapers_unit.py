@@ -146,12 +146,13 @@ class TestBumeranURL:
     def test_city_included_in_url(self, cfg):
         # Regresion: bumeran.com.pe tambien ignoraba la ciudad por completo
         # -- toda "ciudad" generaba la misma URL nacional. El filtro real es
-        # /empleos-busqueda-{keyword}-en-{ciudad}.html (verificado en vivo,
-        # julio 2026).
+        # el prefijo /en-{ciudad}/empleos-busqueda-{keyword}.html (dic 2026:
+        # el antiguo sufijo "-en-{ciudad}" se buscaba como texto -> 0 empleos).
         from scrapers.bumeran import BumeranScraper
         s = BumeranScraper(cfg)
         url = s._build_search_url("ingenieria", "Arequipa", 1)
-        assert "empleos-busqueda-ingenieria-en-arequipa.html" in url
+        assert url.endswith("/en-arequipa/empleos-busqueda-ingenieria.html")
+        assert "ingenieria-en-arequipa" not in url
 
     def test_different_cities_produce_different_urls(self, cfg):
         from scrapers.bumeran import BumeranScraper
@@ -164,7 +165,18 @@ class TestBumeranURL:
         from scrapers.bumeran import BumeranScraper
         s = BumeranScraper(cfg)
         url = s._build_search_url("ingenieria", "", 1)
-        assert "-en-" not in url
+        assert "/en-" not in url and url.endswith("/empleos-busqueda-ingenieria.html")
+
+
+class TestBumeranPagination:
+    def test_icon_next_button_with_aria_label(self, cfg):
+        from scrapers.bumeran import BumeranScraper
+        s = BumeranScraper(cfg)
+        html = ('<a aria-label="Ir a la página siguiente" aria-disabled="false" '
+                'href="/en-lima/empleos-busqueda-abogado.html?page=2"><i></i></a>')
+        assert s._has_next_page(html)
+        assert not s._has_next_page(html.replace('aria-disabled="false"', 'aria-disabled="true"'))
+        assert not s._has_next_page('<a href="/x.html?page=2">2</a>')
 
 
 class TestBumeranParsing:

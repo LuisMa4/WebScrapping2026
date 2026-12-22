@@ -1,0 +1,118 @@
+# Vocabulario del area por maestria para el COMPARADOR (processing/relevance.py).
+#
+# Ademas de las keywords de las plantillas, un aviso INGRESA (nivel General)
+# si su TITULO contiene alguno de estos terminos del area -- ej. "Asistente
+# Legal" o "Especialista en Infraestructura" no repiten ninguna keyword
+# literal, pero son del area. Solo se mira el titulo (la descripcion es
+# demasiado ruidosa: "mano de obra", "derecho a vacaciones"...).
+#
+# exclude: si el titulo contiene alguno de estos, NO cuenta como del area
+# (aplica a coincidencias de nivel General: terminos del area y keywords
+# generales). Ej. "Arquitecto de software", "Abogada procesal civil".
+#
+# Comparacion sin tildes ni mayusculas; singular/plural y genero unificados.
+# Editable: tras cambiarlo, la siguiente consolidacion re-evalua el historico.
+
+"Maestría en Derecho Registral y Notarial":
+  terms:
+    - abogado
+    - legal
+    - juridico
+    - derecho
+    - notarial
+    - notaria
+    - notario
+    - registral
+    - registrador
+    - registros publicos
+    - sunarp
+    - saneamiento legal
+    - saneamiento fisico
+    - procurador
+    - titulacion
+    - catastro
+    - cofopri
+  exclude:
+    - recursos humanos
+    - estudiante de ingenieria
+    - traductor
+    - translator
+
+"Maestría en Proyectos de la Construcción":
+  terms:
+    - obra
+    - construccion
+    - constructora
+    - ingeniero civil
+    - obras civiles
+    - supervisor civil
+    - especialidad civil
+    - arquitecto
+    - arquitectura
+    - edificacion
+    - estructura
+    - estructural
+    - infraestructura
+    - multifamiliar
+    - oficina tecnica
+    - metrado
+    - topografo
+    - topografia
+    - vial
+    - carretera
+    - concreto
+    - acabados
+    - bim
+    - planeamiento de proyectos
+    - ingenieria civil
+    - ingeniero residente
+    - proyectista civil
+    - earthworks
+    - costos y presupuestos
+    - control de proyectos
+  exclude:
+    - software
+    - aplicaciones
+    - ciberseguridad
+    - informatica
+    - soluciones
+    - cloud
+    - datos
+    - data
+    - ia
+    - inteligencia artificial
+    - preventa
+    - backend
+    - frontend
+    - devops
+    - crm
+    - dynamics
+    - dominio
+    - negocio
+    - pagos
+    - sdk
+    - integracion
+    - eventos
+    - servicios generales
+    - parking
+    - operario
+    - ayudante
+    - almacen
+    - recursos humanos
+    - asistente de planillas
+    - contabilidad
+    - asistente de gerencia
+    - venta
+    - sistemas
+    - ti
+    - tecnologia
+    - telecomunicaciones
+    - red
+    - redes
+    - procesal
+    - abogado
+    - derecho
+    - mano de obra
+    - comercial
+    - ventas
+    - vendedor

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace as dc_replace
 from typing import Callable
@@ -29,6 +30,66 @@ _UA = (
 
 # Lock para escrituras en DB cuando hay ejecucion paralela
 _db_lock = threading.Lock()
+
+# Si a una ciudad le tocan menos de estos segundos del tiempo de su keyword,
+# no vale la pena ni abrir la busqueda: se registra como omitida.
+_MIN_CITY_SECONDS = 5.0
+
+
+def _keyword_deadline(cfg: StudyConfig, scraper_cls) -> float | None:
+    """
+    Tiempo equitativo por keyword (cfg.scraper.keyword_budget_seconds): cada
+    keyword recibe el MISMO tiempo en cada portal; al vencer, se pasa a la
+    siguiente keyword en vez de seguir con la misma. None = sin limite
+    (comportamiento anterior). Talento Peru queda exento: su costo es un
+    recorrido unico que luego sirve a todas las keywords.
+    """
+    budget = getattr(cfg.scraper, "keyword_budget_seconds", None)
+    if not budget or getattr(scraper_cls, "exempt_from_keyword_budget", False):
+        return None
+    return time.time() + budget
+
+
+# Tiempo que se le reserva a cada ciudad que todavia falta dentro de una
+# keyword. Medido en vivo (dic 2026): una busqueda sin resultados en LinkedIn
+# (contexto fresco) toma ~15 s; Computrabajo/Bumeran/Indeed, 2-20 s.
+_CITY_RESERVE_SECONDS = 25.0
+# Con poco tiempo por keyword (plantillas de ~20 keywords en 30 min -> ~75 s)
+# una reserva fija de 25 s x 4 ciudades se comeria todo y Lima quedaria con
+# una parte igual (~15 s). La reserva se limita al 10% del tiempo de la keyword.
+_CITY_RESERVE_FRACTION = 0.10
+
+
+def _city_reserve(cfg: StudyConfig) -> float:
+    budget = getattr(cfg.scraper, "keyword_budget_seconds", None) or 0.0
+    return min(_CITY_RESERVE_SECONDS, budget * _CITY_RESERVE_FRACTION)
+
+
+def _city_deadline(kw_deadline: float | None, cities_left: int,
+                   reserve: float = _CITY_RESERVE_SECONDS) -> float | None:
+    """
+    Plazo para la ciudad actual: todo lo que queda de la keyword MENOS una
+    reserva minima para cada ciudad que falta (nunca menos que una parte
+    igual). Las ciudades grandes (Lima concentra el volumen: LinkedIn tardo
+    70 s ahi vs ~15 s en una ciudad sin resultados) aprovechan el tiempo, y
+    el sobrante de una ciudad rapida pasa a las siguientes.
+    """
+    if kw_deadline is None:
+        return None
+    remaining = max(kw_deadline - time.time(), 0.0)
+    others = max(cities_left, 1) - 1
+    share = max(remaining - others * reserve, remaining / max(cities_left, 1))
+    return time.time() + share
+
+
+def _record_skipped(session, study_id, portal_name, keyword, cities, log) -> None:
+    with _db_lock:
+        for city in cities:
+            run = repo.start_scraping_run(session, study_id, portal_name, keyword, city)
+            repo.finish_scraping_run(session, run.id, records_found=0, records_new=0,
+                                      status="skipped",
+                                      error_message="Omitida: se acabo el tiempo de la keyword")
+    log(f"    [TIEMPO] {portal_name} / {keyword}: tiempo agotado, se omiten {', '.join(cities)}")
 
 
 def _stop_requested(study_id: str) -> bool:
@@ -120,8 +181,10 @@ def run_scraping(
         else:
             logger.info(msg)
 
-    from scrapers import REGISTRY
+    from scrapers import REGISTRY, network_guard
     from scrapers.portal_info import PORTAL_STATUS, INACTIVE_PORTALS
+
+    network_guard.reset()
 
     # ── Filtrar portales inactivos ───────────────────────────────────────────
     portals_to_use = []
@@ -282,67 +345,20 @@ def _scrape_portal_fresh_ctx(session, cfg, study_id, dry_run, browser, portal_na
     """
     Para portales con anti-bot agresivo: cada keyword recibe un contexto
     de navegador totalmente nuevo (cookies limpias, nueva sesion).
-    Indeed devuelve resultados para todas las keywords con esta tecnica.
     """
     from scrapers import get_scraper
 
     ScraperClass = get_scraper(portal_name)
     log(f"\n>> Portal: {portal_name.upper()} (contexto fresco por keyword)")
 
-    for keyword in cfg.keywords:
-        for city in cfg.cities:
-            if _stop_requested(study_id):
-                log(f"    [DETENIDO] {portal_name}: el usuario solicito detener el estudio.")
-                return
-            # Nuevo contexto = cookies nuevas = nueva sesion = sin deteccion de bot
-            ctx = browser.new_context(user_agent=_UA)
-            page = ctx.new_page()
-            page.set_default_timeout(cfg.scraper.timeout_ms)
-            scraper = ScraperClass(cfg, page=page)
+    def make_scraper():
+        # Nuevo contexto = cookies nuevas = nueva sesion
+        ctx = browser.new_context(user_agent=_UA)
+        page = ctx.new_page()
+        page.set_default_timeout(cfg.scraper.timeout_ms)
+        return ScraperClass(cfg, page=page), ctx.close
 
-            with _db_lock:
-                run = repo.start_scraping_run(session, study_id, portal_name, keyword, city)
-            found = 0
-            new_count = 0
-
-            try:
-                jobs = _search_with_expanded_terms(scraper, keyword, city)
-                jobs, excluded_by_date = _filter_by_date_range(jobs, cfg)
-                if not dry_run:
-                    enriched = []
-                    for job in jobs:
-                        detail = scraper.get_detail(job.url)
-                        job = scraper._merge_detail(job, detail)
-                        job.study_id = study_id
-                        job.keyword_matched = keyword
-                        enriched.append(job)
-                    jobs = enriched
-                else:
-                    for job in jobs:
-                        job.study_id = study_id
-                        job.keyword_matched = keyword
-
-                found = len(jobs)
-                for job in jobs:
-                    with _db_lock:
-                        _, is_new = repo.upsert_raw_job(session, job)
-                    if is_new:
-                        new_count += 1
-
-                with _db_lock:
-                    repo.finish_scraping_run(session, run.id,
-                                              records_found=found, records_new=new_count)
-                date_note = f" ({excluded_by_date} fuera de rango de fechas)" if excluded_by_date else ""
-                log(f"    {keyword} / {city}: {found} encontradas, {new_count} nuevas{date_note}")
-
-            except Exception as exc:
-                with _db_lock:
-                    repo.finish_scraping_run(session, run.id, records_found=found,
-                                              records_new=new_count, success=False,
-                                              error_message=str(exc))
-                logger.error(f"Error {portal_name}/{keyword}/{city}: {exc}")
-            finally:
-                ctx.close()
+    _scrape_keywords(session, cfg, study_id, dry_run, portal_name, log, ScraperClass, make_scraper)
 
 
 # ---------------------------------------------------------------------------
@@ -356,25 +372,62 @@ def _scrape_portal(session, cfg, study_id, dry_run, page, portal_name, log):
     ScraperClass = get_scraper(portal_name)
     scraper = ScraperClass(cfg, page=page)
     log(f"\n>> Portal: {portal_name.upper()}")
+    _scrape_keywords(session, cfg, study_id, dry_run, portal_name, log, ScraperClass,
+                     lambda: (scraper, None))
+
+
+def _scrape_keywords(session, cfg, study_id, dry_run, portal_name, log, ScraperClass, make_scraper):
+    """
+    Bucle keyword x ciudad comun a ambos modos. make_scraper() devuelve
+    (scraper, cleanup | None) para cada busqueda.
+
+    Corta el portal entero (return) si:
+      - el usuario pidio detener el estudio;
+      - el portal mostro una pagina anti-bot (status "blocked": seguir solo
+        sumaria ceros falsos);
+      - se cayo internet por mas de 10 min (status "network_error"; ademas
+        se pide detener el estudio completo, ver network_guard).
+    """
+    from scrapers import network_guard
 
     for keyword in cfg.keywords:
-        for city in cfg.cities:
+        kw_deadline = _keyword_deadline(cfg, ScraperClass)
+        kw_paused0 = network_guard.paused_total()
+        for ci, city in enumerate(cfg.cities):
+            # Una pausa por corte de internet no consume el tiempo de la keyword.
+            eff_kw_deadline = (None if kw_deadline is None
+                               else kw_deadline + network_guard.paused_total() - kw_paused0)
+            deadline = _city_deadline(eff_kw_deadline, len(cfg.cities) - ci, _city_reserve(cfg))
+            if deadline is not None and deadline - time.time() < _MIN_CITY_SECONDS:
+                _record_skipped(session, study_id, portal_name, keyword, cfg.cities[ci:], log)
+                break
             if _stop_requested(study_id):
                 log(f"    [DETENIDO] {portal_name}: el usuario solicito detener el estudio.")
                 return
+            if network_guard.aborted():
+                log(f"    [SIN CONEXION] {portal_name}: estudio detenido por caida de internet.")
+                return
+
+            scraper, cleanup = make_scraper()
             with _db_lock:
                 run = repo.start_scraping_run(session, study_id, portal_name, keyword, city)
             found = 0
             new_count = 0
 
+            scraper.deadline = deadline
             try:
                 jobs = _search_with_expanded_terms(scraper, keyword, city)
                 jobs, excluded_by_date = _filter_by_date_range(jobs, cfg)
                 if not dry_run:
                     enriched = []
                     for job in jobs:
-                        detail = scraper.get_detail(job.url)
-                        job = scraper._merge_detail(job, detail)
+                        # Vencido el tiempo de esta busqueda (scraper.deadline,
+                        # extendido si hubo pausa por red) no se abren mas
+                        # detalles; el aviso se guarda igual con lo del listado.
+                        if (scraper.deadline is None or time.time() < scraper.deadline) \
+                                and not network_guard.aborted():
+                            detail = scraper.get_detail(job.url)
+                            job = scraper._merge_detail(job, detail)
                         job.study_id = study_id
                         job.keyword_matched = keyword
                         enriched.append(job)
@@ -391,9 +444,23 @@ def _scrape_portal(session, cfg, study_id, dry_run, page, portal_name, log):
                     if is_new:
                         new_count += 1
 
+                if getattr(scraper, "blocked", None):
+                    _finish_aborted_run(session, run.id, found, new_count, "blocked", scraper.blocked)
+                    log(f"    [BLOQUEADO] {portal_name}: {scraper.blocked} -- se abandona el portal "
+                        f"en este estudio (registrado como bloqueado, no como 0 resultados)")
+                    return
+                if network_guard.aborted():
+                    _finish_aborted_run(session, run.id, found, new_count, "network_error",
+                                        "Sin conexion a internet por mas de 10 min")
+                    _request_study_stop(study_id)
+                    log(f"    [SIN CONEXION] {portal_name} / {keyword} / {city}: se detiene el estudio")
+                    return
+
+                timed_out = scraper.deadline is not None and time.time() >= scraper.deadline
                 with _db_lock:
                     repo.finish_scraping_run(session, run.id,
-                                              records_found=found, records_new=new_count)
+                                              records_found=found, records_new=new_count,
+                                              status="timeout" if timed_out else None)
                 date_note = f" ({excluded_by_date} fuera de rango de fechas)" if excluded_by_date else ""
                 log(f"    {keyword} / {city}: {found} encontradas, {new_count} nuevas{date_note}")
 
@@ -403,3 +470,91 @@ def _scrape_portal(session, cfg, study_id, dry_run, page, portal_name, log):
                                               records_new=new_count, success=False,
                                               error_message=str(exc))
                 logger.error(f"Error {portal_name}/{keyword}/{city}: {exc}")
+            finally:
+                if cleanup is not None:
+                    cleanup()
+
+    if not dry_run and getattr(cfg.scraper, "detail_backfill_seconds", None) \
+            and not getattr(ScraperClass, "exempt_from_keyword_budget", False):
+        _backfill_details(session, cfg, study_id, portal_name, log, make_scraper,
+                          cfg.scraper.detail_backfill_seconds)
+
+
+# Contextos frescos (LinkedIn): se renueva el navegador cada N detalles.
+_BACKFILL_CTX_EVERY = 15
+
+
+def _backfill_details(session, cfg, study_id, portal_name, log, make_scraper, seconds) -> None:
+    """
+    Fase de completado: con el tiempo reservado al final, abre el detalle de
+    los avisos que quedaron sin descripcion (vencio el tiempo de su keyword)
+    PERO cuyo titulo ya pasa el comparador -- solo se gasta tiempo en avisos
+    que van a entrar al Excel. Sin descripcion no se pueden leer los
+    requisitos (si piden maestria), que es la prioridad del cliente. Se
+    saltan avisos cuyo texto ya se obtuvo en una semana anterior.
+    """
+    from database.models import JobPosting
+    from processing import relevance
+    from processing.consolidation import area_terms, program_keywords
+    from scrapers import network_guard
+    from sqlalchemy import select
+
+    with _db_lock:
+        rows = repo.raw_jobs_missing_description(session, study_id, portal_name)
+        if not rows:
+            return
+        kws = (program_keywords(session, cfg.academic_program)
+               or {k: (cfg.search_type or "general") for k in cfg.keywords})
+        terms, exclude = area_terms(cfg.academic_program)
+        known = set(session.scalars(select(JobPosting.source_id).where(
+            JobPosting.academic_program == cfg.academic_program,
+            JobPosting.portal == portal_name,
+            JobPosting.description.is_not(None))).all())
+    cands = [r for r in rows if r.source_id not in known
+             and relevance.evaluate(r.title, [], kws, terms, exclude).status == relevance.INGRESA]
+    if not cands:
+        return
+
+    deadline = time.time() + seconds
+    filled = tried = 0
+    scraper = cleanup = None
+    try:
+        for r in cands:
+            if (time.time() >= deadline or _stop_requested(study_id) or network_guard.aborted()
+                    or (scraper is not None and scraper.blocked)):
+                break
+            if scraper is None or (cleanup is not None and tried % _BACKFILL_CTX_EVERY == 0):
+                if cleanup is not None:
+                    cleanup()
+                scraper, cleanup = make_scraper()
+            scraper.deadline = deadline
+            tried += 1
+            try:
+                detail = scraper.get_detail(r.url)
+            except Exception as exc:
+                logger.warning(f"Completado {portal_name} {r.url}: {exc}")
+                continue
+            with _db_lock:
+                if repo.fill_raw_job_detail(session, r, detail):
+                    filled += 1
+    finally:
+        if cleanup is not None:
+            cleanup()
+    log(f"    [COMPLETADO] {portal_name}: {filled}/{len(cands)} avisos relevantes sin descripcion "
+        f"completados ({tried} abiertos, {len(rows) - len(cands)} omitidos por no pasar el comparador "
+        f"o ya conocidos)")
+
+
+def _finish_aborted_run(session, run_id, found, new_count, status, message) -> None:
+    with _db_lock:
+        repo.finish_scraping_run(session, run_id, records_found=found, records_new=new_count,
+                                  status=status, error_message=message)
+
+
+def _request_study_stop(study_id: str) -> None:
+    from database.session import SessionLocal
+    s = SessionLocal()
+    try:
+        repo.request_stop(s, study_id)
+    finally:
+        s.close()

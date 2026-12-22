@@ -72,14 +72,15 @@ class BumeranScraper(BaseScraper):
     def _build_search_url(self, keyword: str, city: str, page: int) -> str:
         # bumeran.com.pe no filtra por keyword via query param "?q=" sobre el
         # listado generico -- el buscador real navega a una URL con el keyword
-        # "sluggificado" en el path: /empleos-busqueda-{slug}.html
-        # (verificado manualmente contra el buscador del sitio, julio 2026).
-        # La ciudad tambien se ignoraba por completo -- el filtro real es
-        # agregar "-en-{ciudad}" al slug, antes de ".html".
+        # "sluggificado" en el path: /empleos-busqueda-{slug}.html.
+        # Ciudad: el formato anterior "-en-{ciudad}" pegado al slug DEJO de
+        # funcionar (verificado en vivo dic 2026: "abogado-en-lima" -> 0
+        # empleos, Bumeran lo toma como texto a buscar). El filtro real es un
+        # prefijo de ruta: /en-{ciudad}/empleos-busqueda-{slug}.html
+        # ("abogado" en Lima -> 95 empleos; Arequipa -> 2).
         slug = self._slugify(keyword)
-        if city and city.strip():
-            slug += f"-en-{self._slugify(city)}"
-        url = f"{self.base_url}/empleos-busqueda-{slug}.html"
+        prefix = f"/en-{self._slugify(city)}" if city and city.strip() else ""
+        url = f"{self.base_url}{prefix}/empleos-busqueda-{slug}.html"
         if page > 1:
             url += f"?page={page}"
         return url
@@ -249,9 +250,14 @@ class BumeranScraper(BaseScraper):
 
     def _has_next_page(self, html: str) -> bool:
         soup = BeautifulSoup(html, "lxml")
+        # Dic 2026: el boton "siguiente" es un icono sin texto; lo que lo
+        # identifica es aria-label="Ir a la página siguiente" (y
+        # aria-disabled="true" en la ultima pagina).
         for a in soup.find_all("a", href=True):
             href = a.get("href", "")
-            txt = a.get_text(strip=True).lower()
-            if "page=" in href and any(k in txt for k in ["siguiente", "next", "›", "»"]):
+            label = f"{a.get_text(strip=True)} {a.get('aria-label', '')} {a.get('title', '')}".lower()
+            if a.get("aria-disabled") == "true":
+                continue
+            if "page=" in href and any(k in label for k in ["siguiente", "next", "›", "»"]):
                 return True
         return False

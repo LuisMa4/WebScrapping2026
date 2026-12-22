@@ -265,6 +265,21 @@ class JobPosting(Base):
 
     duplicate_of_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("job_postings.id"))
 
+    # Comparador final (processing/relevance.py): ingresa o no al Excel.
+    relevance_status: Mapped[str | None] = mapped_column(String(20))
+    relevance_level: Mapped[str | None] = mapped_column(String(20))
+    relevance_reason: Mapped[str | None] = mapped_column(Text)
+    matched_keywords_json: Mapped[str | None] = mapped_column(Text)
+    # Requisitos academicos (processing/requirements.py).
+    degree_required: Mapped[str | None] = mapped_column(String(100))
+    master_required: Mapped[str | None] = mapped_column(String(30))
+    master_field: Mapped[str | None] = mapped_column(Text)
+    requirements_summary: Mapped[str | None] = mapped_column(Text)
+
+    @property
+    def matched_keywords(self) -> list[str]:
+        return json.loads(self.matched_keywords_json or "[]")
+
     @property
     def keywords(self) -> list[str]:
         return json.loads(self.keywords_json or "[]")

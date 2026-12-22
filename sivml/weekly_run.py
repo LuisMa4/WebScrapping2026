@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from exports.consolidated_exporter import export_consolidated
 from exports.excel_exporter import export_study_to_excel
 from processing.consolidation import consolidate_study
 from integrations import google_drive
+from scrapers import network_guard
 from processing.deduplicator import run_exact_dedup
 import study_runner
 
@@ -51,12 +53,72 @@ logger = logging.getLogger("sivml.weekly_run")
 # nuevas, que tienen muchas mas keywords (hasta ~20) por plantilla.
 PER_TEMPLATE_TIMEOUT_SECONDS = 30 * 60
 
+# Plantillas con search_type (maestrias nuevas): el tope sigue siendo de 30
+# min por plantilla (pedido explicito del usuario, dic 2026), pero dentro de
+# ese tope cada keyword recibe el MISMO tiempo por portal (repartido entre
+# ciudades, ver scraping._keyword_deadline) y al vencer se pasa a la
+# siguiente -- asi todas las keywords se buscan, en vez de que el corte de
+# los 30 min deje sin tocar las ultimas. Los portales corren en paralelo,
+# por lo que cada portal dispone de los 30 min para su lista de keywords:
+#   tiempo por keyword = (30 min - cierre 3 - completado 6) / n_keywords, max 180 s.
+# Con 22 keywords -> ~57 s; con 19 -> ~66 s; con 3 (generales) -> 180 s.
+# 180 s medido en vivo (dic 2026, Lima, 5 portales): LinkedIn, el mas lento,
+# tarda 130-170 s por keyword en las 5 ciudades; mas tiempo no aporta.
+KEYWORD_BUDGET_MAX_SECONDS = 180
+# Reserva para que la ultima busqueda en curso termine, cerrar navegadores y
+# exportar antes de que el timer de 30 min pida detener el estudio.
+TEMPLATE_CLOSE_MARGIN_SECONDS = 3 * 60
+# Fase de completado por portal (scraping._backfill_details): abre el detalle
+# de los avisos relevantes que quedaron sin descripcion, para poder leer sus
+# requisitos (maestria). LinkedIn: ~3-5 s por detalle -> ~70-120 avisos.
+DETAIL_BACKFILL_SECONDS = 6 * 60
+
+
+def template_timeout_seconds(tpl) -> int:
+    """Tope de tiempo de la plantilla: 30 min para todas."""
+    return PER_TEMPLATE_TIMEOUT_SECONDS
+
+
+def keyword_budget_seconds(tpl) -> float | None:
+    """Tiempo por keyword y por portal. Sin search_type: None (sin reparto)."""
+    if not getattr(tpl, "search_type", None) or not tpl.keywords:
+        return None
+    available = PER_TEMPLATE_TIMEOUT_SECONDS - TEMPLATE_CLOSE_MARGIN_SECONDS - DETAIL_BACKFILL_SECONDS
+    return float(min(KEYWORD_BUDGET_MAX_SECONDS, available / len(tpl.keywords)))
+
+
+class _PauseAwareTimer:
+    """
+    Como threading.Timer, pero el tiempo que el scraping paso en pausa por un
+    corte de internet (network_guard.paused_total) no cuenta para el tope:
+    30 min de BUSQUEDA real, no de reloj.
+    """
+
+    def __init__(self, seconds: float, fn, args=(), poll: float = 5.0):
+        self._seconds, self._fn, self._args, self._poll = seconds, fn, args, poll
+        self._cancel = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def _run(self) -> None:
+        started, paused0 = time.monotonic(), network_guard.paused_total()
+        while not self._cancel.wait(self._poll):
+            busy = time.monotonic() - started - (network_guard.paused_total() - paused0)
+            if busy >= self._seconds:
+                self._fn(*self._args)
+                return
+
 
 def _request_stop_after_timeout(study_id: str) -> None:
     s = SessionLocal()
     try:
         repo.request_stop(s, study_id)
-        logger.info(f"Limite de {PER_TEMPLATE_TIMEOUT_SECONDS}s alcanzado -- solicitando detener estudio {study_id}")
+        logger.info(f"Limite de tiempo de la plantilla alcanzado -- solicitando detener estudio {study_id}")
     finally:
         s.close()
 # OAuth client (Desktop app), NO cuenta de servicio -- las cuentas de
@@ -166,6 +228,8 @@ def _build_cfg_from_template(tpl, date_from: date, date_to: date) -> StudyConfig
             delay_range=(tpl.delay_min, tpl.delay_max),
             max_pages=tpl.max_pages,
             headless=tpl.headless,
+            keyword_budget_seconds=keyword_budget_seconds(tpl),
+            detail_backfill_seconds=DETAIL_BACKFILL_SECONDS if getattr(tpl, "search_type", None) else None,
         ),
     )
 
@@ -224,12 +288,18 @@ def _run_weekly_automation_locked() -> dict:
                     if tpl is None:
                         results.append((f"[plantilla id {tid} no encontrada]", None, None, "plantilla eliminada"))
                         continue
+                    # Sin internet no tiene sentido arrancar: se espera hasta 10
+                    # min; si no vuelve, la plantilla queda como fallida por red
+                    # (en vez de correr y registrar todo en 0).
+                    network_guard.reset()
+                    if not network_guard.wait_until_online(log=logger):
+                        results.append((tpl.name, None, None, "sin conexion a internet (10 min)"))
+                        continue
                     cfg = _build_cfg_from_template(tpl, date_from, date_to)
                     study = repo.create_study(session, cfg, status="running", dry_run=False)
                     repo.mark_template_used(session, tpl.id)
 
-                    timer = threading.Timer(PER_TEMPLATE_TIMEOUT_SECONDS, _request_stop_after_timeout, args=(study.id,))
-                    timer.daemon = True
+                    timer = _PauseAwareTimer(template_timeout_seconds(tpl), _request_stop_after_timeout, args=(study.id,))
                     timer.start()
                     try:
                         excel_path = study_runner.execute_study(cfg, study.id, dry_run=False)

@@ -24,7 +24,14 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database.models import JobPosting, RawJob
+import json
+import logging
+from pathlib import Path
+
+import yaml
+
+from database.models import JobPosting, RawJob, StudyTemplate
+from processing import relevance, requirements
 from processing.normalizer import normalize_title
 
 
@@ -32,6 +39,8 @@ def normalize_text(text: str | None) -> str:
     text = unicodedata.normalize("NFKD", text or "")
     text = "".join(c for c in text if not unicodedata.combining(c))
     return re.sub(r"\s+", " ", text.lower()).strip()
+
+logger = logging.getLogger("sivml.consolidation")
 
 DUPLICATE_WINDOW_DAYS = 30
 
@@ -203,18 +212,105 @@ def consolidate_study(session: Session, study_id: str, academic_program: str,
         session.flush()
         posting.code = f"{prefix}-{posting.id:06d}"
 
+    session.flush()
+    ok, ko = evaluate_program(session, academic_program)
     session.commit()
+    logger.info(f"Comparador {academic_program}: {ok} ingresan, {ko} no ingresan (historico completo)")
     return stats
 
 
-def unique_postings(session: Session, academic_program: str) -> list[JobPosting]:
-    """Avisos unicos (sin duplicados entre portales) de una maestria."""
-    return list(session.scalars(
-        select(JobPosting).where(
-            JobPosting.academic_program == academic_program,
-            JobPosting.duplicate_of_id.is_(None),
-        ).order_by(JobPosting.first_seen_at, JobPosting.id)
-    ).all())
+def program_keywords(session: Session, academic_program: str) -> dict[str, str]:
+    """
+    {keyword: "especializada"|"general"} de TODAS las plantillas de la
+    maestria. Si no hay plantillas (estudios sueltos / tests), se usan las
+    keywords que efectivamente trajeron avisos, tipadas por la busqueda.
+    """
+    kws: dict[str, str] = {}
+    for tpl in session.scalars(select(StudyTemplate).where(
+            StudyTemplate.academic_program == academic_program,
+            StudyTemplate.search_type.is_not(None))).all():
+        for kw in tpl.keywords:
+            if kws.get(kw) != "especializada":
+                kws[kw] = tpl.search_type
+    if kws:
+        return kws
+    for p in session.scalars(select(JobPosting).where(JobPosting.academic_program == academic_program)).all():
+        for kw in p.keywords:
+            if kws.get(kw) != "especializada":
+                kws[kw] = "especializada" if p.found_specialized else "general"
+    return kws
+
+
+_TERMS_PATH = Path(__file__).resolve().parent.parent / "config" / "comparator_terms.yaml"
+
+
+def area_terms(academic_program: str, path: Path | None = None) -> tuple[list[str], list[str]]:
+    """(terms, exclude) del vocabulario del area de la maestria (config/comparator_terms.yaml)."""
+    path = path or _TERMS_PATH
+    if not path.exists():
+        return [], []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    key = normalize_text(academic_program)
+    for prog, cfg in data.items():
+        if normalize_text(prog) == key:
+            cfg = cfg or {}
+            return list(cfg.get("terms") or []), list(cfg.get("exclude") or [])
+    return [], []
+
+
+def evaluate_posting(p: JobPosting, keywords_by_type: dict[str, str],
+                     terms: tuple[list[str], list[str]] = ([], [])) -> None:
+    """Comparador + requisitos sobre un aviso (idempotente: se puede re-evaluar)."""
+    texts = [p.description, p.education, p.postgrad, p.skills]
+    d = relevance.evaluate(p.title, texts, keywords_by_type, terms[0], terms[1])
+    p.relevance_status = d.status
+    p.relevance_level = d.level
+    p.relevance_reason = d.reason
+    p.matched_keywords_json = json.dumps(d.matched, ensure_ascii=False)
+    r = requirements.extract(p.title, texts)
+    p.degree_required = r.degree
+    p.master_required = r.master
+    p.master_field = r.master_field
+    p.requirements_summary = r.summary
+
+
+def evaluate_program(session: Session, academic_program: str) -> tuple[int, int]:
+    """
+    Pasa TODOS los avisos de la maestria por el comparador, en orden de
+    llegada (first_seen_at). Re-evaluar todo (y no solo lo nuevo) hace que un
+    cambio de keywords o una descripcion que llego despues se reflejen en el
+    historico. Costo: milisegundos por aviso. Devuelve (ingresan, no ingresan).
+    """
+    kws = program_keywords(session, academic_program)
+    terms = area_terms(academic_program)
+    ok = ko = 0
+    for p in session.scalars(select(JobPosting).where(
+            JobPosting.academic_program == academic_program
+    ).order_by(JobPosting.first_seen_at, JobPosting.id)).all():
+        evaluate_posting(p, kws, terms)
+        if p.relevance_status == relevance.INGRESA:
+            ok += 1
+        else:
+            ko += 1
+    return ok, ko
+
+
+def unique_postings(session: Session, academic_program: str,
+                    status: str | None = relevance.INGRESA) -> list[JobPosting]:
+    """
+    Avisos unicos (sin duplicados entre portales) de una maestria. Por
+    defecto solo los que el comparador deja ingresar; status=None = todos.
+    Los avisos aun sin evaluar (relevance_status NULL) cuentan como ingresan.
+    """
+    q = select(JobPosting).where(
+        JobPosting.academic_program == academic_program,
+        JobPosting.duplicate_of_id.is_(None),
+    )
+    if status == relevance.INGRESA:
+        q = q.where((JobPosting.relevance_status == status) | JobPosting.relevance_status.is_(None))
+    elif status is not None:
+        q = q.where(JobPosting.relevance_status == status)
+    return list(session.scalars(q.order_by(JobPosting.first_seen_at, JobPosting.id)).all())
 
 
 def duplicate_postings(session: Session, academic_program: str) -> list[JobPosting]:

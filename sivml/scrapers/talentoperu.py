@@ -177,6 +177,9 @@ class TalentoPeruScraper(BaseScraper):
     portal_name = "talentoperu"
     base_url = "https://app.servir.gob.pe"
     engine = "playwright"
+    # El recorrido del departamento es un costo unico que sirve a TODAS las
+    # keywords (el match es local); no se le aplica el tiempo por keyword.
+    exempt_from_keyword_budget = True
 
     def search(self, keyword: str, city: str) -> list[ScrapedJob]:
         department = city_to_department(city)

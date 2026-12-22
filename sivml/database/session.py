@@ -70,6 +70,17 @@ def _run_lightweight_migrations(bind=None) -> None:
     _add_missing_columns(target, inspector, "study_templates", {
         "search_type": "VARCHAR(20)",
     })
+    # Comparador final + requisitos academicos (dic 2026).
+    _add_missing_columns(target, inspector, "job_postings", {
+        "relevance_status": "VARCHAR(20)",
+        "relevance_level": "VARCHAR(20)",
+        "relevance_reason": "TEXT",
+        "matched_keywords_json": "TEXT",
+        "degree_required": "VARCHAR(100)",
+        "master_required": "VARCHAR(30)",
+        "master_field": "TEXT",
+        "requirements_summary": "TEXT",
+    })
 
 
 def _add_missing_columns(target, inspector, table: str, columns: dict[str, str]) -> None:

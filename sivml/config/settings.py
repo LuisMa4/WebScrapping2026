@@ -21,6 +21,13 @@ class ScraperConfig:
     # keyword) pueden tardar minutos por pagina -- pasado este limite se corta
     # la paginacion y se devuelve lo ya recolectado, en vez de seguir indefinidamente.
     max_search_seconds: float = 420.0  # 7 minutos
+    # Tiempo equitativo por keyword y por portal (segundos), repartido entre
+    # las ciudades. None = sin limite por keyword (comportamiento anterior).
+    keyword_budget_seconds: float | None = None
+    # Fase de completado (segundos por portal, al final): abre el detalle de
+    # los avisos guardados sin descripcion que ya pasan el comparador por su
+    # titulo -- sin texto no se pueden leer los requisitos (maestria). None = no.
+    detail_backfill_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +71,8 @@ def study_config_to_dict(cfg: StudyConfig) -> dict[str, Any]:
             "headless": cfg.scraper.headless,
             "timeout_ms": cfg.scraper.timeout_ms,
             "max_search_seconds": cfg.scraper.max_search_seconds,
+            "keyword_budget_seconds": cfg.scraper.keyword_budget_seconds,
+            "detail_backfill_seconds": cfg.scraper.detail_backfill_seconds,
         },
     }
 
@@ -87,6 +96,8 @@ def study_config_from_dict(data: dict[str, Any]) -> StudyConfig:
             headless=scraper_raw.get("headless", True),
             timeout_ms=scraper_raw.get("timeout_ms", 30_000),
             max_search_seconds=scraper_raw.get("max_search_seconds", 420.0),
+            keyword_budget_seconds=scraper_raw.get("keyword_budget_seconds"),
+            detail_backfill_seconds=scraper_raw.get("detail_backfill_seconds"),
         ),
     )
 

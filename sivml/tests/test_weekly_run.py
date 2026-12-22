@@ -454,3 +454,37 @@ class TestPerTemplateTimeLimit:
         weekly_run.run_weekly_automation()
 
         assert stop_calls == []
+
+
+class TestNetworkAwareness:
+    def test_templates_are_skipped_when_internet_never_comes_back(self, session, monkeypatch):
+        from scrapers import network_guard
+        _seed_default_templates(session)
+        repo.set_automation_enabled(session, True)
+        monkeypatch.setattr(weekly_run, "CREDENTIALS_PATH", weekly_run._LOCK_PATH.parent / "missing.json")
+        ran = []
+        monkeypatch.setattr(weekly_run.study_runner, "execute_study", lambda *a, **k: ran.append(a))
+        monkeypatch.setattr(network_guard, "wait_until_online", lambda **k: False)
+
+        summary = weekly_run.run_weekly_automation()
+
+        assert ran == []
+        assert all(r[3] == "sin conexion a internet (10 min)" for r in summary["results"])
+
+    def test_pause_aware_timer_does_not_count_paused_time(self, monkeypatch):
+        import threading
+        from scrapers import network_guard
+        fired = threading.Event()
+        paused = {"v": 0.0}
+        clock = {"t": 0.0}
+        monkeypatch.setattr(network_guard, "paused_total", lambda: paused["v"])
+        monkeypatch.setattr(weekly_run.time, "monotonic", lambda: clock["t"])
+        t = weekly_run._PauseAwareTimer(10, fired.set, poll=0.01)
+        t.start()
+        import time as _t
+        clock["t"], paused["v"] = 15.0, 8.0     # 15 s de reloj, 8 en pausa -> 7 s de busqueda
+        _t.sleep(0.1)
+        assert not fired.is_set()
+        clock["t"] = 19.0                       # 11 s de busqueda -> dispara
+        assert fired.wait(1.0)
+        t.cancel()

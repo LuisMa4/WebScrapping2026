@@ -821,8 +821,10 @@ def _render_automation_section(session) -> None:
         st.subheader("Automatizacion semanal")
         st.caption(
             "Corre las 4 plantillas fijas cada lunes con los ultimos 7 dias "
-            "(maximo 30 min por plantilla, se corta y sube lo que haya "
-            "encontrado hasta ese punto) y sube los Excel a Google Drive."
+            "(maximo 30 min por plantilla, repartidos en partes iguales entre "
+            "sus palabras clave; al acabarse el tiempo de una pasa a la "
+            "siguiente con lo que haya encontrado) y sube los Excel, "
+            "incluido el consolidado por maestria, a Google Drive."
         )
 
         new_enabled = st.toggle("Activa", value=settings.enabled, key="automation_enabled_toggle")

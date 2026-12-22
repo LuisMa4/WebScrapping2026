@@ -8,9 +8,22 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
+from scrapers import network_guard
+
 if TYPE_CHECKING:
     from playwright.sync_api import Page
     from config.settings import StudyConfig
+
+
+class PortalBlocked(RuntimeError):
+    """El portal respondio con una pagina de verificacion anti-bot (ej. Cloudflare)."""
+
+
+# Titulos de paginas de verificacion anti-bot. Si el portal responde con una
+# de estas, no hay resultados que leer: se registra como "bloqueado" en vez
+# de "0 encontradas" (confirmado en vivo dic 2026: Indeed -> "Security Check").
+_BLOCK_PAGE_TITLES = ("security check", "just a moment", "attention required",
+                      "access denied", "verificacion de seguridad", "verify you are human")
 
 
 @dataclass
@@ -67,6 +80,12 @@ class BaseScraper(ABC):
         self.config = config
         self.page = page
         self.logger = logging.getLogger(f"sivml.scraper.{self.portal_name}")
+        # Momento (time.time()) en que vence el tiempo asignado a la busqueda
+        # actual por el reparto equitativo por keyword (scraping.py). None = sin limite.
+        self.deadline: float | None = None
+        # Motivo del bloqueo si el portal mostro una pagina anti-bot. Lo lee el
+        # orquestador (los search() de cada portal capturan toda excepcion).
+        self.blocked: str | None = None
 
     @abstractmethod
     def search(self, keyword: str, city: str) -> list[ScrapedJob]:
@@ -132,16 +151,46 @@ class BaseScraper(ABC):
         mayoria de estos casos sin enmascarar fallos reales y persistentes.
         """
         last_exc: Exception | None = None
-        for attempt in range(retries + 1):
+        attempt = 0
+        network_waits = 0
+        while attempt <= retries:
             try:
                 page.goto(url, timeout=timeout)
+                self._raise_if_block_page(page)
                 return
+            except PortalBlocked:
+                raise
             except Exception as exc:
                 last_exc = exc
-                if attempt < retries:
+                # Corte de internet: no gastar el reintento, esperar a que vuelva
+                # (max 10 min, ver network_guard) y repetir la MISMA pagina.
+                if (network_guard.looks_like_network_error(exc) and network_waits < 3
+                        and not network_guard.is_online()):
+                    network_waits += 1
+                    paused_before = network_guard.paused_total()
+                    if not network_guard.wait_until_online(log=self.logger):
+                        raise network_guard.NetworkUnavailable(
+                            f"Sin conexion a internet por mas de "
+                            f"{network_guard.MAX_WAIT_SECONDS // 60} min") from exc
+                    if self.deadline is not None:
+                        self.deadline += network_guard.paused_total() - paused_before
+                    continue
+                attempt += 1
+                if attempt <= retries:
                     self.logger.debug(f"Reintentando {url} tras error transitorio: {exc}")
                     time.sleep(retry_delay)
         raise last_exc
+
+    def _raise_if_block_page(self, page: Page) -> None:
+        try:
+            title = (page.title() or "").strip()
+        except Exception:
+            return
+        norm = title.lower().replace("ó", "o").replace("é", "e")
+        if any(t in norm for t in _BLOCK_PAGE_TITLES):
+            self.blocked = f"Pagina anti-bot del portal ('{title}')"
+            self.logger.error(f"[BLOQUEADO] {self.portal_name}: {self.blocked}")
+            raise PortalBlocked(self.blocked)
 
     def _rate_limit(self) -> None:
         lo, hi = self.config.scraper.delay_range
@@ -156,6 +205,9 @@ class BaseScraper(ABC):
         colgar la busqueda indefinidamente (algunos portales, como LinkedIn,
         pueden tardar minutos por pagina).
         """
+        if self.deadline is not None and time.time() >= self.deadline:
+            self.logger.warning("Tiempo de la keyword agotado -- cortando busqueda, se pasa a la siguiente")
+            return True
         elapsed = time.time() - search_started_at
         exceeded = elapsed > self.config.scraper.max_search_seconds
         if exceeded:
